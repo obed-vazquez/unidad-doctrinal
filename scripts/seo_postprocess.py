@@ -26,6 +26,8 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+import tema_oscuro
+
 # Lista de documentos que no se publican. Vive en un archivo aparte para poder
 # editarla sin tocar el script.
 EXCLUDE_FILE = Path(__file__).resolve().parent / "excluidos.txt"
@@ -82,15 +84,109 @@ BASE_URL = "https://unidad.whiteweb.mx"
 # Vault y se carga desde ahí, para que todas las páginas usen el mismo. Va
 # arriba a la izquierda, en el margen, y se desplaza con la página.
 # --nav-vault-src permite apuntar a una copia local del Vault para previsualizar.
+#
+# En index.html el botón dice «Inicio» y lleva al menú principal del Vault. En
+# cualquier otro documento dice «Subir» y lleva a su documento superior (ver
+# documento_superior).
 NAV_VAULT_SRC = "https://doctrinal.whiteweb.mx/recursos/compartido/nav-vault.js"
 
 
-def build_nav_vault(src: str) -> str:
+def build_nav_vault(src: str, subir: tuple[str, str] | None = None) -> str:
+    atributos = ""
+    if subir:
+        href, titulo = subir
+        atributos = f' subir="{html.escape(href)}" subir-titulo="{html.escape(titulo)}"'
     return (
         '<div class="ud-nav-vault" style="position:absolute;top:12px;left:12px;z-index:50">'
-        '<nav-vault actual="docs" tema-fijo="claro"></nav-vault></div>'
+        f'<nav-vault actual="docs" tema-fijo="oscuro"{atributos}></nav-vault></div>'
         f'<script src="{html.escape(src)}" defer></script>'
     )
+
+
+RE_INDICE = re.compile(r"^\s*(\d+\s*_?\)\s*)?[ií]ndice\b", re.I)
+
+
+def es_indice(rel: Path) -> bool:
+    """Un documento cuyo nombre empieza con «Indice» es el índice de su carpeta."""
+    return bool(RE_INDICE.match(rel.stem))
+
+
+def documento_superior(rel: Path, publicados: set[Path]) -> Path | None:
+    """Documento al que sube el botón, o None para index.html (sube al Vault).
+
+    Regla: el índice («Indice …») de la misma carpeta; si el documento es ese
+    índice, o la carpeta no tiene, el índice de la carpeta de arriba, y así
+    hasta la raíz, donde está index.html.
+    """
+    if rel == Path("index.html"):
+        return None
+    carpeta = rel.parent
+    while True:
+        if carpeta != Path("."):
+            for candidato in sorted(publicados):
+                if candidato.parent == carpeta and candidato != rel and es_indice(candidato):
+                    return candidato
+        if carpeta == Path("."):
+            return Path("index.html")
+        carpeta = carpeta.parent
+
+
+def href_relativo(desde: Path, hacia: Path) -> str:
+    ruta = os.path.relpath(hacia.as_posix(), desde.parent.as_posix()).replace(os.sep, "/")
+    return quote(ruta)
+
+
+# Ligas dobles en los índices: el texto de cada liga a un Google Doc que también
+# está publicado en el sitio lleva a su página del sitio, y un ícono «↗ Docs» al
+# lado lleva al Google Doc original. Un documento se reconoce por la liga «Base»
+# de su encabezado, que apunta a su propio Google Doc. Las ligas sin página en
+# el sitio se quedan como están. Solo se aplica en index.html y los «Indice …».
+RE_GOOGLE_DOC = re.compile(r"docs\.google\.com/document/d/([\w-]+)")
+RE_LIGA_BASE = re.compile(r'<a\s[^>]*href="([^"]+)"[^>]*>\s*Base\s*</a>', re.I)
+RE_LIGA = re.compile(r'<a(\s[^>]*?)href="([^"]+)"([^>]*)>(.*?)</a>', re.I | re.S)
+TEXTO_DOCS = "↗ Docs"
+AYUDA_DOCS = "Abrir el original en Google Docs"
+
+
+def id_google_doc(href: str) -> str | None:
+    m = RE_GOOGLE_DOC.search(html.unescape(href))
+    return m.group(1) if m else None
+
+
+def id_propio(source: str) -> str | None:
+    """ID del Google Doc del que salió este documento (su liga «Base»)."""
+    cuerpo = source[source.find("<body"):]
+    m = RE_LIGA_BASE.search(cuerpo)
+    return id_google_doc(m.group(1)) if m else None
+
+
+def es_documento_indice(rel: Path) -> bool:
+    return rel == Path("index.html") or es_indice(rel)
+
+
+def ligas_dobles(result: str, rel: Path, paginas: dict[str, Path]) -> str:
+    if "ud-docs" in result:
+        return result
+    propio = id_propio(result)
+
+    def liga(m: re.Match) -> str:
+        antes, href, despues, texto = m.groups()
+        doc = id_google_doc(href)
+        destino = paginas.get(doc or "")
+        # La liga «Base» del encabezado apunta al propio documento fuente: se deja.
+        if destino is None or destino == rel or doc == propio:
+            return m.group(0)
+        sitio = f'<a{antes}href="{href_relativo(rel, destino)}"{despues}>{texto}</a>'
+        docs = (
+            f'<a class="ud-docs" href="{href}" title="{AYUDA_DOCS}" '
+            f'aria-label="{AYUDA_DOCS}">{TEXTO_DOCS}</a>'
+        )
+        return sitio + docs
+
+    inicio = result.find("<body")
+    if inicio == -1:
+        return result
+    return result[:inicio] + RE_LIGA.sub(liga, result[inicio:])
 
 # Carpetas que nunca se publican.
 SKIP_DIRS = {
@@ -251,6 +347,8 @@ def process_html(
     analytics: str = "",
     preguntas: list[str] | None = None,
     nav_vault_src: str = NAV_VAULT_SRC,
+    subir: tuple[str, str] | None = None,
+    paginas: dict[str, Path] | None = None,
 ) -> tuple[str, dict]:
     title, origin = extract_title(source, rel)
     description, desc_origin = extract_description(source, title)
@@ -322,7 +420,13 @@ def process_html(
     if "ud-nav-vault" not in result:
         match = re.search(r"<body[^>]*>", result, re.I)
         if match:
-            result = result[: match.end()] + build_nav_vault(nav_vault_src) + result[match.end() :]
+            result = result[: match.end()] + build_nav_vault(nav_vault_src, subir) + result[match.end() :]
+
+    if paginas and es_documento_indice(rel):
+        result = ligas_dobles(result, rel, paginas)
+
+    # Al final, para que también abarque lo que se insertó arriba.
+    result = tema_oscuro.aplicar(result)
 
     # Idempotente igual que el resto: el marcador del fragmento evita duplicarlo
     # aunque cambien las herramientas de analítica que contiene.
@@ -538,6 +642,29 @@ def main() -> int:
     failures: list[str] = []
     rows: list[tuple[str, str, str]] = []
 
+    # Documentos publicados, para saber a cuál sube el botón de cada uno.
+    publicados = {
+        p.relative_to(src)
+        for p in iter_html(src)
+        if out not in p.parents and not matching_pattern(p.relative_to(src), exclusions)
+    }
+    titulos_superiores: dict[Path, str] = {}
+    # Google Doc → su página en el sitio, para las ligas dobles de los índices.
+    paginas: dict[str, Path] = {}
+    for publicado in sorted(publicados):
+        propio = id_propio((src / publicado).read_text(encoding="utf-8-sig", errors="replace"))
+        if propio:
+            paginas.setdefault(propio, publicado)
+
+    def subir_de(rel: Path) -> tuple[str, str] | None:
+        superior = documento_superior(rel, publicados)
+        if superior is None:
+            return None
+        if superior not in titulos_superiores:
+            texto = (src / superior).read_text(encoding="utf-8-sig", errors="replace")
+            titulos_superiores[superior] = extract_title(texto, superior)[0]
+        return href_relativo(rel, superior), titulos_superiores[superior]
+
     for path in iter_html(src):
         if out in path.parents:
             continue
@@ -551,7 +678,8 @@ def main() -> int:
         rel_key = rel.as_posix()
         preguntas = preguntas_cache.get(rel_key, [])
         result, info = process_html(
-            source, rel, args.base_url, analytics_snippet, preguntas, args.nav_vault_src
+            source, rel, args.base_url, analytics_snippet, preguntas, args.nav_vault_src,
+            subir_de(rel), paginas,
         )
 
         filas_preguntas.append((rel_key, texto_del_cuerpo(source), len(preguntas)))
