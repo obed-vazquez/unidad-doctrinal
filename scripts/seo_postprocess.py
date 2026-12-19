@@ -77,6 +77,21 @@ COMO_REGENERAR = """
 
 BASE_URL = "https://unidad.whiteweb.mx"
 
+# Navegación del Vault: botón «Inicio | ▾» para volver al menú principal del
+# Vault o saltar a sus otras vistas. El componente vive en el repositorio del
+# Vault y se carga desde ahí, para que todas las páginas usen el mismo. Va
+# arriba a la izquierda, en el margen, y se desplaza con la página.
+# --nav-vault-src permite apuntar a una copia local del Vault para previsualizar.
+NAV_VAULT_SRC = "https://doctrinal.whiteweb.mx/recursos/compartido/nav-vault.js"
+
+
+def build_nav_vault(src: str) -> str:
+    return (
+        '<div class="ud-nav-vault" style="position:absolute;top:12px;left:12px;z-index:50">'
+        '<nav-vault actual="docs" tema-fijo="claro"></nav-vault></div>'
+        f'<script src="{html.escape(src)}" defer></script>'
+    )
+
 # Carpetas que nunca se publican.
 SKIP_DIRS = {
     ".git",
@@ -235,6 +250,7 @@ def process_html(
     base_url: str,
     analytics: str = "",
     preguntas: list[str] | None = None,
+    nav_vault_src: str = NAV_VAULT_SRC,
 ) -> tuple[str, dict]:
     title, origin = extract_title(source, rel)
     description, desc_origin = extract_description(source, title)
@@ -301,6 +317,12 @@ def process_html(
                 f"{html.escape(title)}</h1>"
             )
             result = result[: match.end()] + encabezado + result[match.end() :]
+
+    # Se inserta al último justo tras <body> para quedar antes que todo lo demás.
+    if "ud-nav-vault" not in result:
+        match = re.search(r"<body[^>]*>", result, re.I)
+        if match:
+            result = result[: match.end()] + build_nav_vault(nav_vault_src) + result[match.end() :]
 
     # Idempotente igual que el resto: el marcador del fragmento evita duplicarlo
     # aunque cambien las herramientas de analítica que contiene.
@@ -430,6 +452,14 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--nav-vault-src",
+        default=NAV_VAULT_SRC,
+        help=(
+            "Dirección del script de navegación del Vault. Por defecto, el publicado; "
+            "para previsualizar con una copia local del Vault, su ruta file:///…/nav-vault.js."
+        ),
+    )
+    parser.add_argument(
         "--reporte-preguntas",
         action="store_true",
         help="Lista cada documento con su tamaño, preguntas en caché y cuántas le tocan.",
@@ -520,7 +550,9 @@ def main() -> int:
         source = path.read_text(encoding="utf-8-sig", errors="replace")
         rel_key = rel.as_posix()
         preguntas = preguntas_cache.get(rel_key, [])
-        result, info = process_html(source, rel, args.base_url, analytics_snippet, preguntas)
+        result, info = process_html(
+            source, rel, args.base_url, analytics_snippet, preguntas, args.nav_vault_src
+        )
 
         filas_preguntas.append((rel_key, texto_del_cuerpo(source), len(preguntas)))
         if preguntas:
