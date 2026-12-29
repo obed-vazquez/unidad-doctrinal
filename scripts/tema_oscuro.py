@@ -48,6 +48,18 @@ html {{
   background-attachment: fixed;
 }}
 body {{ background: transparent !important; color: #ece5d8; padding-top: 64px !important; }}
+/* Ancho del documento. Google Docs exporta cada documento con el ancho de una
+   hoja de papel en el style del body, por eso se veían angostos y pegados a
+   la izquierda. El !important es necesario para ganarle a ese style en línea.
+   No quitar ni corregir en los HTML: se regeneran desde Drive.
+   El calc conserva 8 px de margen por lado en pantallas chicas, porque algunos
+   documentos no traen margen propio. */
+body {{
+  box-sizing: border-box;
+  max-width: min(1200px, calc(100% - 16px)) !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}}
 body::after {{
   content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 1; opacity: .055;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .45 0 0 0 0 .38 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
